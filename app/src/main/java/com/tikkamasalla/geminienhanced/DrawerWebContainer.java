@@ -236,6 +236,10 @@ public class DrawerWebContainer extends FrameLayout {
             touch = T_DRAG;
             return;
         }
+        if (sidebar != null && sidebar.isOnBar(downX, downY)) {
+            touch = T_IGNORE;                    // the Undo bar: its own button, no drawer gesture
+            return;
+        }
         if (pos >= 1f && downX > panelW) {
             touch = T_SCRIM;                     // the dimmed chat: ours only
             return;

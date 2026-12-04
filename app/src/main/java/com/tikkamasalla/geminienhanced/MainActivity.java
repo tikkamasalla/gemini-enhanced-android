@@ -256,10 +256,17 @@ public class MainActivity extends Activity {
 
                 mUploadMessage = filePathCallback;
 
-                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                Intent intent = FilePick.build(context, fileChooserParams);
+                try {
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                } catch (ActivityNotFoundException e) {
+                    // no photo picker: plain document chooser
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    intent.setType("*/*");
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                }
                 return true;
             }
 
@@ -350,6 +357,8 @@ public class MainActivity extends Activity {
                 // ---- drawer wiring: sidebar.js feeds the native sidebar
                 // (installed once per page, guard flag).
                 injectSidebarJs(view);
+                Homepage.inject(getApplicationContext(), view);
+                ClipBridge.inject(view);
             }
 
             // The renderer died (crash or killed for memory). Returning true
@@ -440,6 +449,7 @@ public class MainActivity extends Activity {
         chatWebView.addJavascriptInterface(new ReplyWatch(getApplicationContext()), "ReplyWatch");
         // ---- drawer wiring: data bridge of the native sidebar (sidebar.js)
         chatWebView.addJavascriptInterface(new SidebarBridge(), SidebarBridge.NAME);
+        chatWebView.addJavascriptInterface(new ClipBridge(getApplicationContext()), ClipBridge.NAME);
     }
 
     // ---- drawer wiring: read app/src/main/assets/sidebar.js and run it once
@@ -892,12 +902,7 @@ public class MainActivity extends Activity {
             if (mUploadMessage == null) return;
             Uri[] result = null;
             if (resultCode == Activity.RESULT_OK) {
-                if (intent != null) {
-                    String dataString = intent.getDataString();
-                    if (dataString != null) {
-                        result = new Uri[]{Uri.parse(dataString)};
-                    }
-                }
+                result = FilePick.parse(intent);
             }
             mUploadMessage.onReceiveValue(result);
             mUploadMessage = null;

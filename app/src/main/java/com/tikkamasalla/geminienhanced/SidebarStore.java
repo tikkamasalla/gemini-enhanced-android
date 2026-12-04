@@ -40,6 +40,7 @@ public final class SidebarStore {
     private static List<Chat> chats = Collections.emptyList();
     private static String activeId = null;
     private static boolean loaded = false;
+    private static Context appCtx = null;
     private static boolean fresh = false;          // a list arrived from the page in this process
     private static long freshAt = 0;
     private static final ArrayList<Listener> listeners = new ArrayList<>();
@@ -51,7 +52,45 @@ public final class SidebarStore {
     }
 
     public static List<Chat> chats() {
-        return chats;
+        if (hidden.isEmpty()) return chats;
+        ArrayList<Chat> l = new ArrayList<>(chats.size());
+        for (Chat c : chats) if (!hidden.contains(c.id)) l.add(c);
+        return l;
+    }
+
+    // Rows hidden while a delete waits for Undo / the server (UI thread).
+    private static final java.util.HashSet<String> hidden = new java.util.HashSet<>();
+
+    public static void hide(String id, boolean h) {
+        if (id == null || (h ? !hidden.add(id) : !hidden.remove(id))) return;
+        changed();
+    }
+
+    // Title / pin changed from the sidebar's menu: shown now, the page's list confirms it.
+    public static void patch(String id, String title, boolean pinned) {
+        ArrayList<Chat> l = new ArrayList<>(chats);
+        for (int i = 0; i < l.size(); i++) {
+            if (!l.get(i).id.equals(id)) continue;
+            Chat c = new Chat(id, title, pinned);
+            l.remove(i);
+            if (pinned) l.add(0, c);          // pinned chats lead Gemini's list
+            else l.add(i, c);
+            chats = l;
+            changed();
+            if (appCtx != null) save(appCtx);
+            return;
+        }
+    }
+
+    // A chat the server no longer has: out of the list and the disk cache now.
+    public static void drop(String id) {
+        ArrayList<Chat> l = new ArrayList<>(chats);
+        boolean gone = false;
+        for (int i = l.size() - 1; i >= 0; i--) if (l.get(i).id.equals(id)) { l.remove(i); gone = true; }
+        if (!gone) return;
+        chats = l;
+        if (id.equals(activeId)) activeId = null;
+        if (appCtx != null) save(appCtx);
     }
 
     public static String activeId() {
@@ -126,6 +165,7 @@ public final class SidebarStore {
             JSONObject o = new JSONObject(json);
             List<Chat> l = parse(o.optJSONArray("chats"));
             if (l.isEmpty()) return;
+            appCtx = ctx.getApplicationContext();
             if (o.optBoolean("partial", false)) {
                 // newest page only: keep the older chats we already have below it
                 java.util.HashSet<String> ids = new java.util.HashSet<>();

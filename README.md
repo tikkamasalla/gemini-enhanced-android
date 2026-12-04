@@ -9,6 +9,11 @@ Unofficial app, not affiliated with Google.
 - Native chat sidebar. Swipe right from anywhere or tap the menu button to open it. It follows your finger, shows pinned chats and the open chat, and appears at once on start from a cache on the device. Back closes it.
 - Background replies. If you switch apps, turn the screen off or swipe the app away while Gemini is writing, the reply still finishes. A notification shows while Gemini is replying and another one when the reply is ready.
 - Opens the chat you had open last.
+- Long-press a chat in the sidebar for Pin, Rename and Delete. Delete has a short Undo. After you delete a chat, sidebar swipes work again right away.
+- Pick several photos or files at once when you attach something. The Camera button opens the camera.
+- Suggestion chips on the new chat screen are hidden.
+- The mode and thinking level you choose are remembered.
+- Copy writes to the clipboard reliably.
 - No blank or black screen when you return to the app. If the page crashes, the app rebuilds it with your chat.
 - Near zero CPU use while idle. Gemini's hidden loading animation is switched off and the app runs no timers while nothing is happening.
 - Code and HTML previews work, including the chart and script libraries they load.
@@ -68,6 +73,7 @@ Permissions:
 - Internet: to load Gemini.
 - Notifications, foreground service and wake lock: to keep a reply streaming while the app is in the background and to tell you when it is done.
 - Microphone: only passed to the page when Gemini asks for it.
+- Camera: no permission needed. The Camera button hands over to your camera app, and the photo is kept in the app's cache until the next one.
 - Storage, on Android 9 and older only: to save images to Downloads.
 
 ## Credits

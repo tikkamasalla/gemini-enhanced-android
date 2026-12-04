@@ -34,12 +34,14 @@
   var fails = 0, retryTimer = null;
   var known = [], fetching = false, again = 0, lastFull = 0, lastAny = 0, reqid = 100000 + Math.floor(Math.random() * 800000);
   function wiz() { return window.WIZ_global_data || {}; }
-  function rpcList(tok) {
+  // One batchexecute call with the page's own tokens, as the page itself sends it.
+  // Resolves with the reply entry ['wrb.fr', rpcid, payload, ..., error] for that rpc.
+  function rpc(id, args) {
     var w = wiz();
     if (!w.SNlM0e || !w.cfb2h) return Promise.reject(new Error('no page tokens'));
-    var freq = JSON.stringify([[['MaZiqc', JSON.stringify([29, tok || null, PAYLOAD_TAIL]), null, 'generic']]]);
+    var freq = JSON.stringify([[[id, args, null, 'generic']]]);
     reqid += 100000;
-    var u = '/_/BardChatUi/data/batchexecute?rpcids=MaZiqc&source-path=' + encodeURIComponent(location.pathname)
+    var u = '/_/BardChatUi/data/batchexecute?rpcids=' + id + '&source-path=' + encodeURIComponent(location.pathname)
       + '&bl=' + encodeURIComponent(w.cfb2h) + '&f.sid=' + encodeURIComponent(w.FdrFJe || '')
       + '&hl=' + encodeURIComponent(w.TuX5cc || 'en') + '&_reqid=' + reqid + '&rt=c';
     return fetch(u, {
@@ -52,22 +54,31 @@
     }).then(function (txt) {
       var lines = txt.split('\n');
       for (var i = 0; i < lines.length; i++) {
-        if (lines[i].indexOf('"MaZiqc"') < 0) continue;
+        if (lines[i].indexOf('"' + id + '"') < 0) continue;
         var a = JSON.parse(lines[i]);
-        for (var j = 0; j < a.length; j++) {
-          if (a[j] && a[j][0] === 'wrb.fr' && a[j][1] === 'MaZiqc' && typeof a[j][2] === 'string') {
-            var inner = JSON.parse(a[j][2]);
-            var items = (inner && inner[2]) || [], out = [];
-            for (var k = 0; k < items.length; k++) {
-              var it = items[k];
-              if (!it || typeof it[0] !== 'string' || it[0].indexOf('c_') !== 0) continue;
-              out.push({ id: it[0], t: typeof it[1] === 'string' ? it[1] : '', p: it[2] === true });
-            }
-            return { items: out, tok: (inner && typeof inner[1] === 'string') ? inner[1] : null };
-          }
-        }
+        for (var j = 0; j < a.length; j++) if (a[j] && a[j][0] === 'wrb.fr' && a[j][1] === id) return a[j];
       }
-      throw new Error('no MaZiqc in reply');
+      throw new Error('no ' + id + ' in reply');
+    });
+  }
+  function rpcList(tok) {
+    return rpc('MaZiqc', JSON.stringify([29, tok || null, PAYLOAD_TAIL])).then(function (e) {
+      if (typeof e[2] !== 'string') throw new Error('MaZiqc error ' + JSON.stringify(e[5]));
+      var inner = JSON.parse(e[2]);
+      var items = (inner && inner[2]) || [], out = [];
+      for (var k = 0; k < items.length; k++) {
+        var it = items[k];
+        if (!it || typeof it[0] !== 'string' || it[0].indexOf('c_') !== 0) continue;
+        out.push({ id: it[0], t: typeof it[1] === 'string' ? it[1] : '', p: it[2] === true });
+      }
+      return { items: out, tok: (inner && typeof inner[1] === 'string') ? inner[1] : null };
+    });
+  }
+  // whether the server's list still has this chat (all pages, stops at the first hit)
+  function listHas(id, tok, n) {
+    return rpcList(tok).then(function (r) {
+      for (var i = 0; i < r.items.length; i++) if (r.items[i].id === id) return true;
+      return r.tok && n < 12 ? listHas(id, r.tok, n + 1) : false;
     });
   }
   // partial = only the newest page: Android keeps its own (cached) tail below it
@@ -189,16 +200,26 @@
     if (r.width <= 0 || r.height <= 0 || r.bottom < 0 || r.top > innerHeight) return null;
     return [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
   }
+  // A menu or dialog of the page is up. A snack bar ("Chat deleted", ~2.5 s after Gemini's
+  // own delete) is not modal: only its own box is left to the page (snacks). Counting it blocked every sidebar swipe for ~2.9 s after a delete.
+  var snacks = [];
   function overlayUp() {
-    var els = document.querySelectorAll('.cdk-overlay-pane');
-    for (var i = 0; i < els.length; i++) { var r = els[i].getBoundingClientRect(); if (r.width > 0 && r.height > 0) return true; }
-    return false;
+    var els = document.querySelectorAll('.cdk-overlay-pane'), up = false;
+    snacks = [];
+    for (var i = 0; i < els.length; i++) {
+      var r = rectOf(els[i]);
+      if (!r) continue;
+      if (els[i].querySelector('mat-snack-bar-container, simple-snack-bar')) snacks.push(r[0], r[1], r[2], r[3]);
+      else up = true;
+    }
+    return up;
   }
   function computeRegions() {
     regionTimer = null;
     try {
       var all = [], right = [];
       if (overlayUp()) all.push(0, 0, 100000, 100000);   // a page menu or dialog is up: no sidebar swipes
+      all = all.concat(snacks);
       var tf = document.querySelectorAll(TEXT_SEL);
       for (var i = 0; i < tf.length; i++) { var r = rectOf(tf[i]); if (r) all.push(r[0], r[1], r[2], r[3]); }
       var keep = [];
@@ -304,6 +325,39 @@
       })();
     },
     openPageSidebar: function () { if (!pageSidebarOpen()) clickOpenPage(); },
+    // Delete a chat with the page's own delete call (captured from Gemini's chat menu),
+    // then read the server's list to prove it is gone. Android hides the row meanwhile.
+    del: function (id) {
+      if (!/^c_[A-Za-z0-9_-]+$/.test(id)) return;
+      var t0 = Date.now();
+      function done(ok, info) { try { B.onDeleted(id, ok, info + ' ' + (Date.now() - t0) + ' ms'); } catch (e) {} }
+      // the two calls Gemini's own Delete sends with the chat id
+      rpc('GzXR5e', JSON.stringify([id])).then(function (e) {
+        if (e[5]) throw new Error('GzXR5e error ' + JSON.stringify(e[5]));
+        rpc('qWymEb', JSON.stringify([id, [1, null, 0, 1]])).then(null, function () {});
+        return listHas(id, null, 1).then(function (has) {
+          if (!has) return false;
+          return new Promise(function (ok) { setTimeout(ok, 2000); }).then(function () { return listHas(id, null, 1); });
+        });
+      }).then(function (still) {
+        if (!still) known = known.filter(function (c) { return c.id !== id; });
+        done(!still, still ? 'still listed' : 'gone from list');
+        refresh(false);
+      }, function (e) { done(false, String(e && e.message || e)); });
+    },
+    // Pin / unpin / rename: Gemini's own MUAZcd call (the one its chat menu sends)
+    edit: function (id, title, pin) {
+      if (!/^c_[A-Za-z0-9_-]+$/.test(id)) return;
+      var args = pin === null ? [null, [['title']], [id, title]] : [null, [['title', 'pinned']], [id, title, pin ? 1 : 0]];
+      rpc('MUAZcd', JSON.stringify(args)).then(function (e) {
+        if (e[5]) throw new Error('MUAZcd error ' + JSON.stringify(e[5]));
+        try { B.onEdited(id, true, ''); } catch (x) {}
+        refresh(false);
+      }).then(null, function (e) {
+        try { B.onEdited(id, false, String(e && e.message || e)); } catch (x) {}
+        refresh(false);
+      });
+    },
     hello: function () { lastPath = null; reportPath(); reportNav(); lastRegions = ''; computeRegions(); }
   };
 

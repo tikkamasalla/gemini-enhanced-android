@@ -22,6 +22,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -139,6 +140,16 @@ public class NativeSidebar extends FrameLayout implements SidebarStore.Listener 
                 onRow(adapter.getItem(position));
             }
         });
+        // long-press a chat: the system popup menu (the device theme), anchored at the row
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                Row r = adapter.getItem(position);
+                if (r == null || r.type != R_CHAT) return false;
+                chatMenu(view, r.chat);
+                return true;
+            }
+        });
         panel.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // footer: account + settings
@@ -205,7 +216,14 @@ public class NativeSidebar extends FrameLayout implements SidebarStore.Listener 
     }
 
     @Override
+    protected void onWindowVisibilityChanged(int v) {
+        super.onWindowVisibilityChanged(v);
+        if (v != VISIBLE) commitDelete();         // the Activity stops: send a waiting delete now
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
+        commitDelete();
         SidebarStore.removeListener(this);
         SidebarBridge.detach(this);
         super.onDetachedFromWindow();
@@ -250,6 +268,7 @@ public class NativeSidebar extends FrameLayout implements SidebarStore.Listener 
     }
 
     void onSettled(boolean open) {
+        if (!open) leaveDeletedChat();
     }
 
     // ---- data ----
@@ -378,6 +397,7 @@ public class NativeSidebar extends FrameLayout implements SidebarStore.Listener 
         if (r == null) return;
         if (r.type == R_CHAT) {
             String id = r.chat.id.replaceFirst("^c_", "");
+            leavePending = false;                 // the user opens another chat
             if (container != null) container.close(true);
             SidebarStore.setActive(getContext(), r.chat.id);
             path = "/app/" + id;
@@ -388,7 +408,200 @@ public class NativeSidebar extends FrameLayout implements SidebarStore.Listener 
         }
     }
 
+    // ---- chat menu, delete with Undo ----
+
+    private static final long UNDO_MS = 4000;
+    private SidebarStore.Chat pendingDel = null;
+    private boolean pendingWasActive = false;
+    private boolean leavePending = false;        // the open chat was deleted: go to a new chat
+    private TextView bar = null, barAction = null;
+    private LinearLayout barBox = null;
+
+    private void chatMenu(View anchor, final SidebarStore.Chat c) {
+        PopupMenu m = new PopupMenu(getContext(), anchor, Gravity.END);
+        m.getMenu().add(0, 2, 0, c.pinned ? "Unpin" : "Pin");
+        m.getMenu().add(0, 3, 1, "Rename");
+        m.getMenu().add(0, 1, 2, "Delete");
+        m.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(android.view.MenuItem item) {
+                int k = item.getItemId();
+                if (k == 1) deleteWithUndo(c);
+                else if (k == 2) edit(c, c.title, !c.pinned);
+                else if (k == 3) renameDialog(c);
+                return true;
+            }
+        });
+        m.show();
+    }
+
+    // Pin / unpin / rename: shown at once, sent with the page's own call (MUAZcd).
+    private void edit(SidebarStore.Chat c, String title, boolean pinned) {
+        boolean renamed = !title.equals(c.title);
+        Log.i(TAG, "sidebar: " + (renamed ? "rename " : pinned ? "pin " : "unpin ") + c.id);
+        SidebarStore.patch(c.id, title, pinned);
+        SidebarBridge.js(webView(), "window.__geSB&&__geSB.edit(" + JSONObject.quote(c.id) + "," + JSONObject.quote(title)
+                + "," + (renamed ? "null" : String.valueOf(pinned)) + ")");
+    }
+
+    private void renameDialog(final SidebarStore.Chat c) {
+        final android.widget.EditText in = new android.widget.EditText(getContext());
+        in.setSingleLine(true);
+        in.setText(c.title);
+        in.selectAll();
+        FrameLayout box = new FrameLayout(getContext());
+        box.setPadding(px(24), px(8), px(24), 0);
+        box.addView(in);
+        final android.app.AlertDialog d = new android.app.AlertDialog.Builder(getContext())
+                .setTitle("Rename this chat")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Rename", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface di, int w) {
+                        String t = in.getText().toString().trim();
+                        if (!t.isEmpty() && !t.equals(c.title)) edit(c, t, c.pinned);
+                    }
+                })
+                .create();
+        if (d.getWindow() != null) d.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        d.show();
+        in.requestFocus();
+    }
+
+    // The row goes at once; the delete is sent when the Undo bar times out (or the
+    // Activity stops). Nothing waits on the page, so the next touch works normally.
+    private void deleteWithUndo(SidebarStore.Chat c) {
+        commitDelete();                           // an earlier one still waiting: send it now
+        pendingDel = c;
+        pendingWasActive = c.id.equals(SidebarStore.activeId());
+        Log.i(TAG, "sidebar: delete " + c.id + " (undo " + UNDO_MS + " ms)");
+        SidebarStore.hide(c.id, true);
+        if (pendingWasActive) {
+            SidebarStore.setActive(getContext(), null);
+            path = "/app";
+            rebuild();
+            // Gemini's new chat focuses its text box (keyboard): only once the sidebar is closed
+            leavePending = true;
+            if (container == null || !container.isOpen()) leaveDeletedChat();
+        }
+        showBar("Chat deleted", "Undo", new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                undoDelete();
+            }
+        });
+        handler.removeCallbacks(commitRun);
+        handler.postDelayed(commitRun, UNDO_MS);
+    }
+
+    private final Runnable commitRun = new Runnable() {
+        @Override
+        public void run() {
+            commitDelete();
+        }
+    };
+
+    private void leaveDeletedChat() {
+        if (!leavePending) return;
+        leavePending = false;
+        WebView w = webView();
+        if (w == null) w = ChatHolder.get();
+        SidebarBridge.js(w, "window.__geSB&&__geSB.nav('/app')");
+    }
+
+    private void commitDelete() {
+        handler.removeCallbacks(commitRun);
+        SidebarStore.Chat c = pendingDel;
+        if (c == null) return;
+        if (getWindowVisibility() != VISIBLE) leaveDeletedChat();   // never come back to a deleted chat
+        pendingDel = null;
+        hideBar();
+        WebView w = webView();
+        if (w == null) w = ChatHolder.get();       // the WebView may be hosted off-screen by now
+        Log.i(TAG, "sidebar: delete " + c.id + " sent");
+        SidebarBridge.js(w, "window.__geSB&&__geSB.del(" + JSONObject.quote(c.id) + ")");
+    }
+
+    private void undoDelete() {
+        handler.removeCallbacks(commitRun);
+        SidebarStore.Chat c = pendingDel;
+        pendingDel = null;
+        hideBar();
+        if (c == null) return;
+        Log.i(TAG, "sidebar: delete " + c.id + " undone");
+        SidebarStore.hide(c.id, false);
+        if (pendingWasActive) {
+            String bare = c.id.replaceFirst("^c_", "");
+            SidebarStore.setActive(getContext(), c.id);
+            path = "/app/" + bare;
+            rebuild();
+            if (leavePending) leavePending = false;   // still on that chat: nothing to undo in the page
+            else SidebarBridge.js(webView(), "window.__geSB&&__geSB.openChat(" + JSONObject.quote(bare) + ")");
+        }
+    }
+
+    // A small bar at the bottom ("Chat deleted  Undo"), above the sidebar and the chat.
+    void showBar(String msg, String action, OnClickListener l) {
+        if (barBox == null) {
+            barBox = new LinearLayout(getContext());
+            barBox.setOrientation(LinearLayout.HORIZONTAL);
+            barBox.setGravity(Gravity.CENTER_VERTICAL);
+            barBox.setPadding(px(20), px(4), px(8), px(4));
+            barBox.setClickable(true);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(px(24));
+            bg.setColor(0xFF333537);
+            barBox.setBackground(bg);
+            barBox.setElevation(px(6));
+            bar = text("", 15, TEXT, false);
+            barBox.addView(bar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            barAction = text("", 15, 0xFFA8C7FA, true);
+            barAction.setPadding(px(16), px(12), px(16), px(12));
+            barBox.addView(barAction);
+            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, px(52), Gravity.BOTTOM);
+            lp.setMargins(px(16), 0, px(16), px(24));
+            addView(barBox, lp);
+        }
+        bar.setText(msg);
+        barAction.setText(action != null ? action : "");
+        barAction.setVisibility(action != null ? VISIBLE : GONE);
+        barAction.setOnClickListener(l);
+        barBox.bringToFront();
+        barBox.animate().cancel();
+        barBox.setAlpha(0f);
+        barBox.setVisibility(VISIBLE);
+        barBox.animate().alpha(1f).setDuration(150).start();
+        handler.removeCallbacks(barHide);
+        if (action == null) handler.postDelayed(barHide, UNDO_MS);
+    }
+
+    boolean isOnBar(float x, float y) {
+        return barBox != null && barBox.getVisibility() == VISIBLE && x >= barBox.getLeft() && x <= barBox.getRight()
+                && y >= barBox.getTop() && y <= barBox.getBottom();
+    }
+
+    private final Runnable barHide = new Runnable() {
+        @Override
+        public void run() {
+            hideBar();
+        }
+    };
+
+    private void hideBar() {
+        handler.removeCallbacks(barHide);
+        if (barBox == null || barBox.getVisibility() != VISIBLE) return;
+        barBox.animate().cancel();
+        barBox.animate().alpha(0f).setDuration(150).withEndAction(new Runnable() {
+            @Override
+            public void run() {
+                barBox.setVisibility(GONE);
+            }
+        }).start();
+    }
+
     private void navTo(String href) {
+        leavePending = false;
         if (container != null) container.close(true);
         if ("/app".equals(href)) SidebarStore.setActive(getContext(), null);
         SidebarBridge.js(webView(), "window.__geSB&&__geSB.nav(" + JSONObject.quote(href) + ")");

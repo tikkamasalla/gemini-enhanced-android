@@ -135,6 +135,34 @@ public final class SidebarBridge {
         return s != null && s.isEnabledForSwipe();
     }
 
+    // Result of __geSB.del(id): ok = the delete call succeeded and the list no longer has it.
+    @JavascriptInterface
+    public void onDeleted(final String id, final boolean ok, final String info) {
+        Log.i(TAG, "sidebar: delete " + id + " " + (ok ? "confirmed" : "FAILED") + ": " + info);
+        UI.post(new Runnable() {
+            @Override
+            public void run() {
+                if (ok) SidebarStore.drop(id);    // also from the cached tail below page 1
+                SidebarStore.hide(id, false);     // gone now, or back on failure
+                NativeSidebar s = current;
+                if (!ok && s != null) s.showBar("Couldn't delete chat", null, null);
+            }
+        });
+    }
+
+    // Result of __geSB.edit (pin / unpin / rename); the list refresh that follows shows the truth.
+    @JavascriptInterface
+    public void onEdited(final String id, final boolean ok, final String info) {
+        Log.i(TAG, "sidebar: edit " + id + " " + (ok ? "ok" : "FAILED: " + info));
+        if (ok) return;
+        post(new Job() {
+            @Override
+            public void run(NativeSidebar s) {
+                s.showBar("Couldn't change chat", null, null);
+            }
+        });
+    }
+
     @JavascriptInterface
     public void onReady() {
         post(new Job() {

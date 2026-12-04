@@ -1,0 +1,6 @@
+* Long-press a chat in the sidebar for Pin, Rename and Delete. Delete has a short Undo.
+* No swipe block after deleting a chat.
+* Pick several photos or files at once. The Camera button opens the camera.
+* Suggestion chips on the new chat screen are hidden.
+* The chosen mode and thinking level are remembered.
+* Copy writes to the clipboard reliably.
